@@ -26,6 +26,13 @@ app.use(
   auth({
     authRequired: false,
     idpLogout: true,
+    forwardAuthorizationParams: [
+      "scope",
+      "access_type",
+      "prompt",
+      "connection",
+      "connection_scope",
+    ],
   })
 );
 
@@ -50,6 +57,22 @@ app.get("/check-open-ai-key", async (c) => {
   return c.json({
     success: process.env.OPENAI_API_KEY !== undefined,
   });
+});
+
+app.get("/close", async (c) => {
+  return c.html(`
+    <html>
+      <head>
+        <title>Close</title>
+        <script>
+          window.close();
+        </script>
+      </head>
+      <body>
+        <h1>You can now close this window.</h1>
+      </body>
+    </html>
+  `);
 });
 
 app.post("/api/chats", requiresAuth(), async (c) => {
@@ -77,6 +100,9 @@ app.use("/agents/*", requiresAuth("error"), async (c, next) => {
   const addToken = (req: Request) => {
     const accessToken = tokenSet?.access_token as string;
     req.headers.set("Authorization", `Bearer ${accessToken}`);
+    if (tokenSet?.refresh_token) {
+      req.headers.set("x-refresh-token", tokenSet?.refresh_token as string);
+    }
     return req;
   };
   return agentsMiddleware({

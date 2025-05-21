@@ -1,7 +1,9 @@
-import { type Connection, type Schedule } from "agents";
+import { type Connection, type Schedule, type WSMessage } from "agents";
 import { unstable_getSchedulePrompt } from "agents/schedule";
 
 import { openai } from "@ai-sdk/openai";
+import { runInAIContext } from "@auth0/ai-vercel";
+import { errorSerializer, invokeTools } from "@auth0/ai-vercel/interrupts";
 import { WithAuth } from "agents-oauth2-jwt-bearer";
 import { AIChatAgent } from "agents/ai-chat-agent";
 import {
@@ -50,6 +52,15 @@ export class Chat extends WithAuth(AIChatAgent<Env>) {
     }
   }
 
+  override async onMessage(
+    connection: Connection,
+    message: WSMessage
+  ): Promise<void> {
+    return runInAIContext({ threadID: this.name }, () =>
+      super.onMessage(connection, message)
+    );
+  }
+
   /**
    * Handles incoming chat messages and manages the response stream
    * @param onFinish - Callback function executed when streaming completes
@@ -67,6 +78,15 @@ export class Chat extends WithAuth(AIChatAgent<Env>) {
     // Create a streaming response that handles both text and tool outputs
     const dataStreamResponse = createDataStreamResponse({
       execute: async (dataStream) => {
+        // Invoke Auth0 interrupted tools
+        await invokeTools({
+          messages: this.messages,
+          tools: allTools,
+          onToolResult: async () => {
+            await this.saveMessages(this.messages);
+          },
+        });
+
         // Process any pending tool calls from previous messages
         // This handles human-in-the-loop confirmations for tools
         const processedMessages = await processToolCalls({
@@ -106,6 +126,7 @@ The name of the user is ${userInfo.name ?? "unknown"}.
         // Merge the AI response stream with tool execution outputs
         result.mergeIntoDataStream(dataStream);
       },
+      onError: errorSerializer(),
     });
 
     return dataStreamResponse;
