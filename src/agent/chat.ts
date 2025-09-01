@@ -1,11 +1,14 @@
-import { type Connection, type Schedule, type WSMessage } from "agents";
-import { unstable_getSchedulePrompt } from "agents/schedule";
-
+import { setChatTitle } from "@/chats";
 import { openai } from "@ai-sdk/openai";
-import { runInAIContext } from "@auth0/ai-vercel";
+import {
+  AsyncUserConfirmationResumer,
+  CloudflareKVStore,
+} from "@auth0/ai-cloudflare";
 import { errorSerializer, invokeTools } from "@auth0/ai-vercel/interrupts";
-import { WithAuth } from "agents-oauth2-jwt-bearer";
+import { type AgentContext, type Schedule } from "agents";
+import { AuthAgent, OwnedAgent } from "agents-oauth2-jwt-bearer";
 import { AIChatAgent } from "agents/ai-chat-agent";
+import { unstable_getSchedulePrompt } from "agents/schedule";
 import {
   createDataStreamResponse,
   generateId,
@@ -15,50 +18,32 @@ import {
   type StreamTextOnFinishCallback,
   type ToolSet,
 } from "ai";
+import { extend } from "flumix";
 import { executions, tools } from "./tools";
 import { processToolCalls } from "./utils";
 
 const model = openai("gpt-4o-2024-11-20");
 
+const SuperAgent = extend(AIChatAgent<Env>)
+  // Authenticate requests and connections using
+  // JSON Web Token (JWT) Profile for OAuth 2.0 Access Tokens.
+  .with(AuthAgent)
+  // Every durable object has an owner set during creation.
+  // Other uses will be rejected.
+  .with(OwnedAgent)
+  // Take advantage of Agent scheduling capabilities
+  // to handle async user confirmation polling.
+  .with(AsyncUserConfirmationResumer)
+  // Builds the agent with all mixins applied.
+  .build();
+
 /**
  * Chat Agent implementation that handles real-time AI chat interactions
  */
-export class Chat extends WithAuth(AIChatAgent<Env>) {
-  private async isCurrentUserOwner(): Promise<boolean> {
-    const userInfo = this.getClaims();
-    const agentStorage = this.ctx.storage;
-    const objectOwner = await agentStorage.get("owner");
-    if (objectOwner !== userInfo?.sub) {
-      return false;
-    }
-    return true;
-  }
-
-  async onAuthenticatedConnect(connection: Connection): Promise<void> {
-    if (!(await this.isCurrentUserOwner())) {
-      connection.close(1008, "This chat is not yours.");
-    }
-  }
-
-  async onAuthenticatedRequest(request: Request): Promise<void | Response> {
-    if (!(await this.isCurrentUserOwner())) {
-      return new Response("This chat is not yours.", { status: 403 });
-    }
-
-    const url = new URL(request.url);
-    if (url.pathname.endsWith("title")) {
-      const title = await this.getTitle();
-      return new Response(title);
-    }
-  }
-
-  override async onMessage(
-    connection: Connection,
-    message: WSMessage
-  ): Promise<void> {
-    return runInAIContext({ threadID: this.name }, () =>
-      super.onMessage(connection, message)
-    );
+export class Chat extends SuperAgent {
+  constructor(ctx: AgentContext, env: Env) {
+    super(ctx, env);
+    env.OIDC_AUDIENCE;
   }
 
   /**
@@ -72,9 +57,8 @@ export class Chat extends WithAuth(AIChatAgent<Env>) {
     // Collect all tools, including MCP tools
     const allTools = {
       ...tools,
-      ...this.mcp.unstable_getAITools(),
+      // ...this.mcp.unstable_getAITools(),
     };
-    const userInfo = (await this.getUserInfo())!;
     // Create a streaming response that handles both text and tool outputs
     const dataStreamResponse = createDataStreamResponse({
       execute: async (dataStream) => {
@@ -82,9 +66,6 @@ export class Chat extends WithAuth(AIChatAgent<Env>) {
         await invokeTools({
           messages: this.messages,
           tools: allTools,
-          onToolResult: async () => {
-            await this.saveMessages(this.messages);
-          },
         });
 
         // Process any pending tool calls from previous messages
@@ -104,8 +85,6 @@ export class Chat extends WithAuth(AIChatAgent<Env>) {
 ${unstable_getSchedulePrompt({ date: new Date() })}
 
 If the user asks to schedule a task, use the schedule tool to schedule the task.
-
-The name of the user is ${userInfo.name ?? "unknown"}.
 `,
           messages: processedMessages,
           tools: allTools,
@@ -116,9 +95,6 @@ The name of the user is ${userInfo.name ?? "unknown"}.
               args as Parameters<StreamTextOnFinishCallback<ToolSet>>[0]
             );
             // await this.mcp.closeConnection(mcpConnection.id);
-          },
-          onError: (error) => {
-            console.error("Error while streaming:", error);
           },
           maxSteps: 10,
         });
@@ -163,20 +139,15 @@ The name of the user is ${userInfo.name ?? "unknown"}.
       `,
     });
     await this.ctx.storage.put("title", title);
+    await setChatTitle({
+      userID: (await this.getOwner())!,
+      chatID: this.name,
+      title,
+      env: this.env,
+    });
   }
 
-  async getTitle(): Promise<string> {
-    const title = await this.ctx.storage.get<string>("title");
-    if (title) {
-      return title;
-    }
-    return "New Chat";
-  }
-
-  async setOwner(owner: string): Promise<void> {
-    if (!owner) {
-      throw new Error("Owner cannot be empty");
-    }
-    await this.ctx.storage.put("owner", owner);
+  get auth0AIStore() {
+    return new CloudflareKVStore({ kv: this.env.Session });
   }
 }

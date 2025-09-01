@@ -8,8 +8,9 @@ import { z } from "zod";
 import { getCurrentAgent } from "agents";
 import { unstable_scheduleSchema } from "agents/schedule";
 import { format, toZonedTime } from "date-fns-tz";
+import { buyStock } from "./auth0-ai-sample-tools/buy-stock";
+import { checkUsersCalendar } from "./auth0-ai-sample-tools/check-user-calendar";
 import type { Chat } from "./chat";
-import { checkUsersCalendar } from "./check-user-calendar";
 
 /**
  * Weather information tool that requires human confirmation
@@ -128,6 +129,7 @@ export const tools = {
   getScheduledTasks,
   cancelScheduledTask,
   checkUsersCalendar,
+  buyStock,
 };
 
 /**

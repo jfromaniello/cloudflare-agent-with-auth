@@ -7,7 +7,7 @@ import {
   type UserInfo,
 } from "hono-openid-connect";
 import { logger } from "hono/logger";
-import { createNewChat, listChats } from "./chats";
+import { createNewChat, getChat, listChats } from "./chats";
 
 export { Chat } from "./agent";
 
@@ -17,6 +17,9 @@ export type HonoEnv = {
     user: UserInfo | null;
   }>;
 };
+
+// @ts-ignore
+process.version = "cloudflare-worker";
 
 const app = new Hono<HonoEnv>();
 
@@ -76,17 +79,37 @@ app.get("/close", async (c) => {
 });
 
 app.post("/api/chats", requiresAuth(), async (c) => {
-  const id = await createNewChat(c);
+  const id = await createNewChat({
+    userID: c.var.oidc?.claims?.sub as string,
+    env: c.env,
+  });
   return c.json({ id });
 });
 
 app.get("/api/chats", requiresAuth(), async (c) => {
-  const chats = await listChats(c);
+  const chats = await listChats({
+    userID: c.var.oidc?.claims?.sub as string,
+    env: c.env,
+  });
   return c.json(chats);
+});
+app.get("/api/chats/:chatID", requiresAuth(), async (c) => {
+  const chat = await getChat({
+    userID: c.var.oidc?.claims?.sub as string,
+    env: c.env,
+    chatID: c.req.param("chatID"),
+  });
+  if (!chat) {
+    return c.json({ error: "Chat not found" }, 404);
+  }
+  return c.json(chat);
 });
 
 app.get("/c/new", requiresAuth(), async (c) => {
-  const id = await createNewChat(c);
+  const id = await createNewChat({
+    userID: c.var.oidc?.claims?.sub as string,
+    env: c.env,
+  });
   return c.redirect(`/c/${id}`);
 });
 

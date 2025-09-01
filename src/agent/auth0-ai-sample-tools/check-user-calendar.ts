@@ -3,7 +3,7 @@ import { FederatedConnectionError } from "@auth0/ai/interrupts";
 import { tool } from "ai";
 import { addHours } from "date-fns";
 import { z } from "zod";
-import { withGoogleCalendar } from "./auth0-ai";
+import { withGoogleCalendar } from "../auth0-ai";
 
 export const checkUsersCalendar = withGoogleCalendar(
   tool({
